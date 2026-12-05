@@ -111,6 +111,18 @@ export function DeskProvider({ children }: { children: ReactNode }) {
     [setRules],
   );
 
+  // Keep the server-side alert worker on the same thresholds as this browser.
+  useEffect(() => {
+    const t = setTimeout(() => {
+      fetch("/api/rules", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(rules),
+      }).catch(() => {});
+    }, 800);
+    return () => clearTimeout(t);
+  }, [rules]);
+
   // Clock for "12s ago" labels.
   useEffect(() => {
     setNow(Date.now());
@@ -192,7 +204,8 @@ export function DeskProvider({ children }: { children: ReactNode }) {
         gapSpotPct: m.gapSpotPct,
         sizeUsd: rule.sizeUsd,
         inApp: rule.inApp,
-        pushover: rule.pushoverPriority == null ? "off" : "pending",
+        // When the server runs alerting it sends Pushover itself, so the browser must not send a second one.
+        pushover: rule.pushoverPriority == null ? "off" : snap.serverAlerting ? "server" : "pending",
       };
       setLog((prev) => [entry, ...prev].slice(0, LOG_CAP));
 
@@ -208,7 +221,7 @@ export function DeskProvider({ children }: { children: ReactNode }) {
         setTimeout(() => setToasts((prev) => prev.filter((t) => t.id !== toast.id)), 15_000);
       }
 
-      if (rule.pushoverPriority != null) {
+      if (rule.pushoverPriority != null && !snap.serverAlerting) {
         fetch("/api/notify", {
           method: "POST",
           headers: { "Content-Type": "application/json" },

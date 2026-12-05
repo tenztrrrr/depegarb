@@ -161,6 +161,8 @@ export interface FeedHealth {
 export interface DeskSnapshot {
   ts: number;
   staleAfterMin: number;
+  /** true when the server itself evaluates alerts and sends Pushover. */
+  serverAlerting: boolean;
   markets: MarketSnapshot[];
   health: FeedHealth[];
 }
@@ -204,5 +206,5 @@ export interface AlertLogEntry {
   gapSpotPct: number;
   sizeUsd: number;
   inApp: boolean;
-  pushover: "off" | "pending" | "sent" | "not-configured" | "failed";
+  pushover: "off" | "pending" | "sent" | "not-configured" | "failed" | "server";
 }

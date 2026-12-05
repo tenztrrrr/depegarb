@@ -24,7 +24,24 @@ export async function buildSnapshot(): Promise<DeskSnapshot> {
 
   const markets = await Promise.all(ASSETS.flatMap((a) => a.markets.map((m) => readMarket(a, m, () => refFor(a)))));
   const now = Date.now();
-  return { ts: now, staleAfterMin: STALE_AFTER_MIN, markets, health: listHealth(now) };
+  return {
+    ts: now,
+    staleAfterMin: STALE_AFTER_MIN,
+    serverAlerting: process.env.SERVER_ALERTS !== "off",
+    markets,
+    health: listHealth(now),
+  };
+}
+
+// Browser tabs and the alert worker share one poll, so upstream APIs are not hit once per reader.
+const TTL_MS = Number(process.env.SNAPSHOT_TTL_MS ?? 10_000);
+const snapCache = globalThis as unknown as { __deskSnap?: { t: number; p: Promise<DeskSnapshot> } };
+
+export function getSnapshot(): Promise<DeskSnapshot> {
+  if (!snapCache.__deskSnap || Date.now() - snapCache.__deskSnap.t > TTL_MS) {
+    snapCache.__deskSnap = { t: Date.now(), p: buildSnapshot() };
+  }
+  return snapCache.__deskSnap.p;
 }
 
 async function readMarket(

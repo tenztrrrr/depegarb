@@ -22,6 +22,7 @@ const PUSH_LABEL: Record<AlertLogEntry["pushover"], string> = {
   sent: "sent",
   "not-configured": "no keys set",
   failed: "FAILED",
+  server: "sent by server",
 };
 
 export default function AlertsPage() {
@@ -189,8 +190,9 @@ export default function AlertsPage() {
         <p className="mt-3 text-[10px] leading-relaxed text-mute">
           An alert fires when the gap after costs at the chosen trade size stays at or above Fire % for the set number
           of reads in a row. It will not fire again until the gap falls to Re-arm % or lower. Alerts never fire from a
-          stale or blind feed. Rules are saved in this browser. Alerts are evaluated while this tab is open (see README
-          for moving the engine to a background worker).
+          stale or blind feed. The server checks these rules around the clock and sends Pushover itself, so your phone is pinged even with
+          no tab open. Rules are saved in this browser and synced to the server whenever the dashboard is open. After
+          a server restart the config defaults apply until you next open it.
         </p>
       </Panel>
 

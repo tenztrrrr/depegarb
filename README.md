@@ -145,10 +145,9 @@ Also needed before trusting it with money:
    WBTC, tBTC, LBTC, the LST mints and the Jito pool were written from memory. Verify them before trading.
 2. **Durable history.** Live history is an in-memory buffer (`recordHistory` in `lib/server/snapshot.ts`).
    Swap it for SQLite or Postgres so charts and the events table survive a restart.
-3. **Background alerting.** The alert engine (`lib/engine/alerts.ts`) is a pure function that currently runs in
-   the browser, so alerts only fire while a tab is open. For phone alerts while you are away, run the same
-   function in a small always-on worker that calls `buildSnapshot()` on a timer and posts to Pushover.
-4. **Pushover keys.** `PUSHOVER_APP_TOKEN` and `PUSHOVER_USER_KEY`. The Alerts screen has a test button.
+3. **Alerting.** The server evaluates alerts itself (`lib/server/worker.ts`) and sends Pushover, so no tab needs
+   to be open. Set `PUSHOVER_APP_TOKEN` and `PUSHOVER_USER_KEY` on the host. The Alerts screen has a test button.
+4. **Password.** Set `DESK_PASSWORD` on the host. Every page and API route then asks for it.
 5. **Hosting.** Feed health and last-good values live in process memory. Run one long-lived Node process
    (a small VPS or your own machine), not a serverless deployment.
 6. **Rate limits.** Each poll asks every market for nine quotes. Batch RPC calls and keep the poll at 30 to 60
