@@ -1,0 +1,61 @@
+@import "tailwindcss";
+
+@theme {
+  --color-bg: #0a0c0f;
+  --color-panel: #10141a;
+  --color-line: #1e252e;
+  --color-ink: #d7dde5;
+  --color-mute: #7b8794;
+  /* Meaning colours. Used for nothing else. */
+  --color-buy: #3ddc84; /* discount = buy */
+  --color-prem: #f5a623; /* premium = sell or mint */
+  --color-bad: #ff4d4f; /* stale or broken feed */
+  --color-flat: #6b7480; /* inside band */
+  --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+}
+
+html {
+  color-scheme: dark;
+}
+
+body {
+  background: var(--color-bg);
+  color: var(--color-ink);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Brief neutral highlight when a number changes. Background only, so nothing moves. */
+@keyframes flash {
+  from {
+    background: rgb(215 221 229 / 0.28);
+  }
+  to {
+    background: transparent;
+  }
+}
+.flash {
+  animation: flash 0.9s ease-out;
+}
+
+input[type="number"]::-webkit-inner-spin-button {
+  display: none;
+}
+input,
+select,
+button {
+  font: inherit;
+  border-radius: 0;
+}
+select {
+  background: var(--color-panel);
+  color: var(--color-ink);
+  border: 1px solid var(--color-line);
+  padding: 3px 6px;
+}
+:focus-visible {
+  outline: 1px solid var(--color-ink);
+  outline-offset: 1px;
+}
