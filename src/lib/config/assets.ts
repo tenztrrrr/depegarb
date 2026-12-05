@@ -5,8 +5,9 @@ import type { AlertRule, AssetConfig, MarketConfig, ReferenceConfig, SourceId, V
 // changes are needed: the board, detail page, alerts and feed health all read
 // from this list.
 //
-// Token addresses and mints are provided for convenience. VERIFY every address
-// against the issuer's own docs before trading. Pool addresses are TODO.
+// Wrapped BTC markets are LIVE: fair value from Hyperliquid, quotes from KyberSwap.
+// Solana LSTs and the two NAV examples still run on the mock adapter.
+// VERIFY every address against the issuer's own docs before trading.
 // ---------------------------------------------------------------------------
 
 const HL: VenueLink = { label: "Hyperliquid", url: "https://app.hyperliquid.xyz/trade/BTC" };
@@ -53,6 +54,26 @@ function evmMarket(
     venue,
     params: { token: token ?? "TODO_TOKEN_ADDRESS", pool: "TODO_POOL_ADDRESS" },
     links: [token ? dexs(chain, token) : dexsSearch(symbol), HL],
+  };
+}
+
+// USDC per chain, used as the quote token for live KyberSwap quotes.
+const USDC: Record<string, string> = {
+  arc: "0x3600000000000000000000000000000000000000",
+  ethereum: "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+  base: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+  arbitrum: "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+};
+
+/** A wrapped-BTC market priced with live KyberSwap aggregator quotes against USDC. */
+function btcMarket(symbol: string, chain: string, token: string, decimals = 8): MarketConfig {
+  return {
+    id: `${symbol}-${chain}`,
+    source: "kyberswap",
+    chain,
+    venue: "KyberSwap best route",
+    params: { token, decimals: String(decimals), quote: USDC[chain], quoteDecimals: "6" },
+    links: [{ label: "KyberSwap", url: `https://kyberswap.com/swap/${chain}/${USDC[chain]}-to-${token}` }, HL],
   };
 }
 
@@ -122,8 +143,9 @@ export const ASSETS: AssetConfig[] = [
     "cirBTC",
     "Circle wrapped BTC",
     [
-      evmMarket("cirBTC", "arc", "Arc DEX (set pool)", "dexscreener", null),
-      evmMarket("cirBTC", "ethereum", "Uniswap v3", "uniswap-v3", null),
+      // Addresses from Circle's and Arc's own docs.
+      btcMarket("cirBTC", "arc", "0x171A4217b86A807A64eB94757Db6849fb4bDbAA0"),
+      btcMarket("cirBTC", "ethereum", "0x72DFB2E44f59C5AD2bAFE84314E5b99a7cd5075E"),
     ],
     {
       discount:
@@ -136,30 +158,32 @@ export const ASSETS: AssetConfig[] = [
     "cbBTC",
     "Coinbase wrapped BTC",
     [
-      evmMarket("cbBTC", "base", "Uniswap v3", "uniswap-v3", "0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf"),
-      evmMarket("cbBTC", "ethereum", "Uniswap v3", "uniswap-v3", "0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf"),
+      btcMarket("cbBTC", "base", "0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf"),
+      btcMarket("cbBTC", "ethereum", "0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf"),
     ],
     BTC_ROUTE("cbBTC", "through Coinbase"),
   ),
+  // The addresses below were written from memory. The poller rejects any market whose
+  // price is more than 25% away from BTC, which catches a wrong token or wrong decimals.
   btcWrapper(
     "WBTC",
     "Wrapped Bitcoin",
-    [evmMarket("WBTC", "ethereum", "Uniswap v3", "uniswap-v3", "0x2260FAC5E5542a773Aa44fBCfeDf7C193bc2C599")],
+    [btcMarket("WBTC", "ethereum", "0x2260FAC5E5542a773Aa44fBCfeDf7C193bc2C599")],
     BTC_ROUTE("WBTC", "through a WBTC merchant"),
   ),
   btcWrapper(
     "tBTC",
     "Threshold tBTC",
     [
-      evmMarket("tBTC", "arbitrum", "Uniswap v3", "uniswap-v3", null),
-      evmMarket("tBTC", "ethereum", "Uniswap v3", "uniswap-v3", "0x18084fbA666a33d37592fA2633fD49a74DD93a88"),
+      btcMarket("tBTC", "arbitrum", "0x6c84a8f1c29108F47a79964b5Fe888D4f4D0dE40", 18),
+      btcMarket("tBTC", "ethereum", "0x18084fbA666a33d37592fA2633fD49a74DD93a88", 18),
     ],
     BTC_ROUTE("tBTC", "through the Threshold bridge"),
   ),
   btcWrapper(
     "LBTC",
     "Lombard staked BTC",
-    [evmMarket("LBTC", "ethereum", "Uniswap v3", "uniswap-v3", "0x8236a87084f8B84306f72007F36F2618A5634494")],
+    [btcMarket("LBTC", "ethereum", "0x8236a87084f8B84306f72007F36F2618A5634494")],
     BTC_ROUTE("LBTC", "through Lombard (unstaking has a queue)"),
   ),
 

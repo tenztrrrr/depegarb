@@ -154,9 +154,9 @@ export function mockReference(asset: AssetConfig, t: number): ReferenceRead {
   };
 }
 
-/** Simulated outages so the stale and blind states can be seen. Set MOCK_FAILURES=off to disable. */
+/** Simulated outages so the stale and blind states can be seen. Off unless MOCK_FAILURES=on. */
 function simulatedFailure(key: string, t: number): string | null {
-  if (process.env.MOCK_FAILURES === "off") return null;
+  if (process.env.MOCK_FAILURES !== "on") return null;
   if (key === "uniswap-v3:arbitrum") return "RPC 429 Too Many Requests (simulated outage)";
   if (key === "dexscreener:solana" && Math.floor(t / 60_000) % 15 < 7) return "HTTP 503 from API (simulated flaky feed)";
   return null;

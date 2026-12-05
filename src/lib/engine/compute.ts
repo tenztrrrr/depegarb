@@ -1,7 +1,7 @@
 import type { AlertRule, LadderPoint, MarketSnapshot, Side, SourceRef } from "../types";
 
 /** Sizes quoted on every poll. Presets and custom sizes are read off this ladder. */
-export const LADDER = [1_000, 5_000, 10_000, 25_000, 50_000, 100_000, 250_000, 500_000, 1_000_000];
+export const LADDER = [1_000, 5_000, 10_000, 50_000, 100_000, 250_000, 1_000_000];
 
 export const feedKey = (r: SourceRef) => `${r.source}:${r.chain}`;
 
@@ -15,18 +15,20 @@ export function edgePct(side: Side, effectivePrice: number, reference: number): 
   return side === "buy" ? -g : g;
 }
 
-/** Largest size where the average fill still beats fair value (linear between ladder points). */
+/**
+ * Largest size where the average fill still beats fair value (linear between ladder points).
+ * Looks for the last profitable size, because fixed gas can make small sizes unprofitable
+ * while mid sizes still work.
+ */
 export function maxSizeFromLadder(ladder: LadderPoint[]): { size: number; capped: boolean } {
-  if (!ladder.length || ladder[0].edgePct <= 0) return { size: 0, capped: false };
-  for (let i = 1; i < ladder.length; i++) {
-    if (ladder[i].edgePct <= 0) {
-      const a = ladder[i - 1];
-      const b = ladder[i];
-      const t = a.edgePct / (a.edgePct - b.edgePct);
-      return { size: a.sizeUsd + t * (b.sizeUsd - a.sizeUsd), capped: false };
-    }
-  }
-  return { size: ladder[ladder.length - 1].sizeUsd, capped: true };
+  let i = ladder.length - 1;
+  while (i >= 0 && ladder[i].edgePct <= 0) i--;
+  if (i < 0) return { size: 0, capped: false };
+  if (i === ladder.length - 1) return { size: ladder[i].sizeUsd, capped: true };
+  const a = ladder[i];
+  const b = ladder[i + 1];
+  const t = a.edgePct / (a.edgePct - b.edgePct);
+  return { size: a.sizeUsd + t * (b.sizeUsd - a.sizeUsd), capped: false };
 }
 
 /** Read a ladder value at any size by linear interpolation (extrapolates at the ends). */

@@ -55,6 +55,12 @@ async function readMarket(
       }),
       track(key, () => adapter.getPrice(a, m)),
     ]);
+    const rawGap = ((p.mid - r.value) / r.value) * 100;
+    if (Math.abs(rawGap) > 25) {
+      throw new Error(
+        `Implausible price ${p.mid.toPrecision(6)} vs fair value ${r.value.toPrecision(6)}. Check the token address and decimals.`,
+      );
+    }
     const side = p.mid < r.value ? "buy" : "sell";
     const quotes = await track(key, () => Promise.all(LADDER.map((s) => adapter.getQuote(a, m, s, side))));
     const ladder = quotes.map((q) => ({

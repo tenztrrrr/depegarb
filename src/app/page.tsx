@@ -171,6 +171,7 @@ export default function BoardPage() {
                         {m.symbol}
                       </Link>
                       <span className="ml-1.5 text-[10px] text-mute">{m.chain}</span>
+                      {m.mock && <span className="ml-1.5 text-[9px] tracking-wider text-mute">MOCK</span>}
                     </td>
                     <td className="px-2 text-right">
                       <Flash v={m.spotMid}>{m.hasData ? fmtPrice(m.spotMid, m.quoteUnit) : EMPTY}</Flash>
@@ -191,7 +192,7 @@ export default function BoardPage() {
                     </td>
                     <td className={cn("px-2 text-right", tone)}>{m.hasData ? fmtUsdSigned(m.gapUsd) : EMPTY}</td>
                     <td className={cn("px-2 text-right", tone)}>{fmtUsdSigned(v.netUsd, 0)}</td>
-                    <td className="px-2 text-right">{m.hasData ? fmtUsdCompact(m.liquidityUsd) : EMPTY}</td>
+                    <td className="px-2 text-right">{m.hasData && m.liquidityUsd ? fmtUsdCompact(m.liquidityUsd) : EMPTY}</td>
                     <td className="px-2 text-right">
                       {m.hasData ? `${m.maxSizeCapped ? ">" : ""}${fmtUsdCompact(m.maxSizeUsd)}` : EMPTY}
                     </td>
@@ -237,7 +238,10 @@ export default function BoardPage() {
                   <div className="text-[14px] font-semibold text-ink">
                     {m.symbol} <span className="text-[11px] font-normal text-mute">{m.chain}</span>
                   </div>
-                  <div className="truncate text-[10px] text-mute">{m.venue}</div>
+                  <div className="truncate text-[10px] text-mute">
+                    {m.venue}
+                    {m.mock && " (MOCK DATA)"}
+                  </div>
                 </Link>
                 <div className={cn("text-right", tone)}>
                   <div className="text-[16px] font-semibold leading-tight">
@@ -255,7 +259,7 @@ export default function BoardPage() {
                 <Cell k={`Fill @${size}`} v={fmtPrice(v.effectivePrice, m.quoteUnit)} />
                 <Cell k="Fair value" v={m.hasData ? fmtPrice(m.reference, m.quoteUnit) : EMPTY} />
                 <Cell k="Net $" v={fmtUsdSigned(v.netUsd, 0)} cls={tone} />
-                <Cell k="Liquidity" v={m.hasData ? fmtUsdCompact(m.liquidityUsd) : EMPTY} />
+                <Cell k="Liquidity" v={m.hasData && m.liquidityUsd ? fmtUsdCompact(m.liquidityUsd) : EMPTY} />
                 <Cell
                   k="Max size"
                   v={m.hasData ? `${m.maxSizeCapped ? ">" : ""}${fmtUsdCompact(m.maxSizeUsd)}` : EMPTY}
@@ -285,8 +289,8 @@ export default function BoardPage() {
       </div>
 
       <p className="text-[10px] leading-relaxed text-mute">
-        Gap = spot mid vs fair value. Net = gap left after pool fee and price impact at the selected size, before
-        redemption, bridge, gas and hedge costs. Max size = largest trade whose average fill still beats fair value.
+        Gap = spot mid vs fair value. Net = gap left after fees, price impact and swap gas at the selected size,
+        before redemption, bridge and hedge costs. Rows tagged MOCK are example data, not real prices. Max size = largest trade whose average fill still beats fair value.
         Read-only: this desk never touches a wallet. Dimmed rows show last known numbers from a broken feed.
       </p>
     </div>

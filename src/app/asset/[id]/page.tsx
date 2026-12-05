@@ -156,12 +156,12 @@ export default function AssetPage() {
                 />
                 <KV k="Gap $ per token" v={m.hasData ? fmtUsdSigned(m.gapUsd) : EMPTY} cls={tone} />
                 <KV k="Net $" v={fmtUsdSigned(v.netUsd, 0)} cls={tone} />
-                <KV k="Pool liquidity" v={m.hasData ? fmtUsdCompact(m.liquidityUsd) : EMPTY} />
+                <KV k="Pool liquidity" v={m.hasData && m.liquidityUsd ? fmtUsdCompact(m.liquidityUsd) : EMPTY} />
                 <KV
                   k="Max size"
                   v={m.hasData ? `${m.maxSizeCapped ? ">" : ""}${fmtUsdCompact(m.maxSizeUsd)}` : EMPTY}
                 />
-                <KV k="Pool fee" v={m.hasData ? `${m.feeBps} bps` : EMPTY} />
+                <KV k="Fee / half spread" v={m.hasData ? `${m.feeBps} bps` : EMPTY} />
                 <KV k="Last OK" v={fmtAgo(m.lastOkTs, d.now)} />
               </dl>
               {m.error && <div className="mt-2 text-[10px] text-bad">{m.error}</div>}

@@ -6,6 +6,7 @@ export type AssetKind = "wrapped-btc" | "solana-lst" | "nav-token";
 export type SourceId =
   | "hyperliquid"
   | "dexscreener"
+  | "kyberswap"
   | "uniswap-v3"
   | "jupiter"
   | "solana-stake-pool"

@@ -3,8 +3,10 @@
 Read-only dashboard for spotting depegs between pegged or wrapped assets and their fair value.
 It never touches a wallet or a key. It shows the opportunity and links out to the venue.
 
-**Everything runs on a mock adapter out of the box. The prices are example data, not real.**
-The header shows a MOCK DATA badge until every source is live.
+**Wrapped BTC markets are live**: fair value from the Hyperliquid BTC perp mid, executable quotes from the
+KyberSwap aggregator (best route on each chain, against USDC, gas included). Both are public APIs with no key.
+**Solana LSTs and the two NAV examples still run on the mock adapter** and are tagged MOCK on every row.
+Set `LIVE_SOURCES=none` to run everything on mock data.
 
 ## Run it
 
@@ -110,19 +112,29 @@ plausible profile for any market id it has not seen, so a new entry shows up imm
 
 ## 3. What is in the box
 
-All four screens work against the mock adapter (`src/lib/adapters/mock.ts`). The mock is a deterministic function
-of the clock, so history for any range is consistent with the live numbers. It also simulates one dead feed
-(`uniswap-v3:arbitrum`) and one flaky feed (`dexscreener:solana`, down 7 minutes in every 15) so you can see the
-banner and the stale and blind states. Set `MOCK_FAILURES=off` to turn that off.
+All four screens work. Live sources are implemented in `src/lib/adapters/live/index.ts` (`HyperliquidAdapter`,
+`KyberswapAdapter`). The mock (`src/lib/adapters/mock.ts`) is a deterministic function of the clock, so its history
+is consistent with its live numbers. Set `MOCK_FAILURES=on` to make it simulate a flaky feed and see the red banner.
+
+Notes on the live numbers:
+
+- Spot mid is the midpoint of a $1k buy and a $1k sell quote. "Fill @size" is a real quote for that size with gas.
+- On Ethereum, gas can make a $1k trade unprofitable while $10k works. Max size reports the last profitable size.
+- USDC is treated as 1 USD.
+- Liquidity is not available from an aggregator quote, so that column shows "--" for live rows.
+- Live history starts when the server starts and is held in memory, so charts and sparklines fill in over time
+  and reset on each redeploy.
+- A market whose price is more than 25% from fair value is rejected as a likely wrong address or decimals.
 
 ## 4. Wiring up real data
 
-Real adapters are stubs in `src/lib/adapters/live/index.ts`, each with a TODO describing the call.
-Turn them on one at a time with `LIVE_SOURCES=hyperliquid,jupiter` in `.env.local`. Anything not listed stays mock.
+The remaining adapters are stubs in `src/lib/adapters/live/index.ts`, each with a TODO describing the call.
+Turn them on one at a time, for example `LIVE_SOURCES=hyperliquid,kyberswap,jupiter`. Anything not listed stays mock.
 
 | Source | What to implement | Needs |
 | --- | --- | --- |
-| `hyperliquid` | `getReference` from the `allMids` info call | nothing (public) |
+| `hyperliquid` | done | nothing (public) |
+| `kyberswap` | done | nothing (public). Set `KYBER_CLIENT_ID` to your own app name if you like |
 | `dexscreener` | `getPrice` from the pairs endpoint; `getQuote` from an estimate or an aggregator | pool addresses in config |
 | `uniswap-v3` | `getPrice` from `slot0()`; `getQuote` from QuoterV2, batched with Multicall3 | `ETH_RPC_URL`, `BASE_RPC_URL`, `ARBITRUM_RPC_URL`, `ARC_RPC_URL`, pool addresses |
 | `jupiter` | `getPrice` and `getQuote` from the quote API | `JUPITER_API_KEY` if your plan needs it |

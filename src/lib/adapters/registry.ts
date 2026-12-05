@@ -3,6 +3,7 @@ import {
   DexscreenerAdapter,
   HyperliquidAdapter,
   JupiterAdapter,
+  KyberswapAdapter,
   NavContractAdapter,
   SolanaStakePoolAdapter,
   UniswapV3Adapter,
@@ -13,6 +14,7 @@ import type { FeedAdapter } from "./types";
 const LIVE: Record<SourceId, () => FeedAdapter> = {
   hyperliquid: () => new HyperliquidAdapter(),
   dexscreener: () => new DexscreenerAdapter(),
+  kyberswap: () => new KyberswapAdapter(),
   "uniswap-v3": () => new UniswapV3Adapter(),
   jupiter: () => new JupiterAdapter(),
   "solana-stake-pool": () => new SolanaStakePoolAdapter(),
@@ -21,9 +23,12 @@ const LIVE: Record<SourceId, () => FeedAdapter> = {
 
 const cache = new Map<string, FeedAdapter>();
 
-/** Sources listed in LIVE_SOURCES use the real adapter. Everything else is mock. */
+/**
+ * Sources listed in LIVE_SOURCES use the real adapter. Everything else is mock.
+ * Default: the two keyless public sources are live. Set LIVE_SOURCES=none for all mock.
+ */
 export function isLive(source: SourceId): boolean {
-  return (process.env.LIVE_SOURCES ?? "")
+  return (process.env.LIVE_SOURCES ?? "hyperliquid,kyberswap")
     .split(",")
     .map((s) => s.trim())
     .includes(source);

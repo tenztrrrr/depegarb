@@ -11,11 +11,12 @@ import type {
 import { NotSupportedError, NotWiredError, type FeedAdapter } from "../types";
 
 // ---------------------------------------------------------------------------
-// REAL ADAPTERS (stubs). Each one implements the same FeedAdapter interface as
-// the mock. Fill in the TODOs, then switch a source on with
-//   LIVE_SOURCES=hyperliquid,jupiter
-// in .env.local. Sources not listed keep using the mock, so you can wire one
-// feed at a time. Secrets and RPC URLs come from env vars only.
+// REAL ADAPTERS. Each one implements the same FeedAdapter interface as the mock.
+// Hyperliquid and KyberSwap are implemented and live by default (public, no key).
+// The rest are stubs: fill in the TODOs, then add the source to LIVE_SOURCES, e.g.
+//   LIVE_SOURCES=hyperliquid,kyberswap,jupiter
+// Sources not listed keep using the mock, so you can wire one feed at a time.
+// Secrets and RPC URLs come from env vars only.
 // ---------------------------------------------------------------------------
 
 abstract class LiveAdapter implements FeedAdapter {
@@ -36,18 +37,173 @@ abstract class LiveAdapter implements FeedAdapter {
   }
 }
 
-/** Reference for wrapped BTC: Hyperliquid BTC perp mid. No API key needed. */
+async function fetchJson<T>(url: string, init: RequestInit = {}): Promise<T> {
+  const res = await fetch(url, { ...init, cache: "no-store", signal: AbortSignal.timeout(7000) });
+  if (!res.ok) throw new Error(`HTTP ${res.status} from ${new URL(url).host}`);
+  return (await res.json()) as T;
+}
+
+/** Runs at most `max` async jobs at once, so a poll does not burst a public API. */
+function limiter(max: number) {
+  let active = 0;
+  const queue: (() => void)[] = [];
+  return async <T>(job: () => Promise<T>): Promise<T> => {
+    if (active >= max) await new Promise<void>((r) => queue.push(r));
+    active++;
+    try {
+      return await job();
+    } finally {
+      active--;
+      queue.shift()?.();
+    }
+  };
+}
+
+/** Reference for wrapped BTC: Hyperliquid BTC perp mid. Public API, no key. LIVE. */
 export class HyperliquidAdapter extends LiveAdapter {
   readonly source = "hyperliquid" as const;
+  private cached: { t: number; p: Promise<Record<string, string>> } | null = null;
 
-  async getReference(_asset: AssetConfig): Promise<ReferenceRead> {
-    // TODO: POST https://api.hyperliquid.xyz/info  body {"type":"allMids"}
-    //   -> { BTC: "96012.5", ... }. Use Number(mids[asset.reference.params.coin]).
-    //   Return { value, usdPerUnit: 1, source: "Hyperliquid BTC perp mid" }.
-    //   Optional: also read funding via {"type":"metaAndAssetCtxs"} to show hedge carry.
-    throw new NotWiredError(this.source, "getReference");
+  private mids(): Promise<Record<string, string>> {
+    if (!this.cached || Date.now() - this.cached.t > 5000) {
+      const p = fetchJson<Record<string, string>>("https://api.hyperliquid.xyz/info", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ type: "allMids" }),
+      });
+      this.cached = { t: Date.now(), p };
+      p.catch(() => (this.cached = null));
+    }
+    return this.cached.p;
   }
-  // TODO getHealth: time the same allMids call.
+
+  async getReference(asset: AssetConfig): Promise<ReferenceRead> {
+    const coin = asset.reference.params.coin ?? "BTC";
+    const value = Number((await this.mids())[coin]);
+    if (!Number.isFinite(value) || value <= 0) throw new Error(`Hyperliquid returned no mid for ${coin}`);
+    return { value, usdPerUnit: 1, source: `Hyperliquid ${coin} perp mid` };
+  }
+
+  async getHealth(_chain: string): Promise<HealthProbe> {
+    const start = Date.now();
+    try {
+      this.cached = null;
+      await this.mids();
+      return { ok: true, latencyMs: Date.now() - start, error: null };
+    } catch (e) {
+      return { ok: false, latencyMs: Date.now() - start, error: (e as Error).message };
+    }
+  }
+}
+
+interface KyberRoute {
+  code: number;
+  message: string;
+  data?: { routeSummary?: { amountIn: string; amountOut: string; gasUsd?: string } };
+}
+
+/**
+ * Executable quotes from the KyberSwap aggregator (best route across DEXs on the chain),
+ * token against USDC. Public API, no key. LIVE. USDC is treated as 1 USD.
+ * market.params: token, decimals, quote (USDC address), quoteDecimals.
+ */
+export class KyberswapAdapter extends LiveAdapter {
+  readonly source = "kyberswap" as const;
+  private limit = limiter(4);
+  private routes = new Map<string, { t: number; p: Promise<{ out: number; gasUsd: number }> }>();
+  private mids = new Map<string, number>();
+
+  /** Raw route: how much `tokenOut` (in whole units) you get for `amountIn` base units of `tokenIn`. */
+  private route(chain: string, tokenIn: string, tokenOut: string, amountIn: bigint, outDecimals: number) {
+    const key = `${chain}:${tokenIn}:${tokenOut}:${amountIn}`;
+    const hit = this.routes.get(key);
+    if (hit && Date.now() - hit.t < 8000) return hit.p;
+    const url = `https://aggregator-api.kyberswap.com/${chain}/api/v1/routes?tokenIn=${tokenIn}&tokenOut=${tokenOut}&amountIn=${amountIn}`;
+    const p = this.limit(async () => {
+      const j = await fetchJson<KyberRoute>(url, {
+        headers: { "X-Client-Id": process.env.KYBER_CLIENT_ID ?? "depeg-arb-desk" },
+      });
+      const r = j.data?.routeSummary;
+      if (j.code !== 0 || !r) throw new Error(`KyberSwap: ${j.message || "no route"}`);
+      const out = Number(r.amountOut) / 10 ** outDecimals;
+      if (!(out > 0)) throw new Error("KyberSwap returned a zero quote");
+      return { out, gasUsd: Number(r.gasUsd ?? 0) || 0 };
+    });
+    if (this.routes.size > 500) this.routes.clear();
+    this.routes.set(key, { t: Date.now(), p });
+    p.catch(() => this.routes.delete(key));
+    return p;
+  }
+
+  private cfg(m: MarketConfig) {
+    const { token, quote } = m.params;
+    if (!token || !quote) throw new Error(`Market ${m.id} is missing token or quote address`);
+    return { token, quote, dec: Number(m.params.decimals ?? 8), qDec: Number(m.params.quoteDecimals ?? 6) };
+  }
+
+  private units(amount: number, decimals: number): bigint {
+    // Round at 8 decimals, then pad, so 18-decimal tokens do not overflow a double.
+    const d = Math.min(decimals, 8);
+    return BigInt(Math.round(amount * 10 ** d)) * 10n ** BigInt(decimals - d);
+  }
+
+  /** Spend `usd` of USDC on the token. Returns USDC paid per token, before gas. */
+  private async buy(m: MarketConfig, usd: number) {
+    const c = this.cfg(m);
+    const r = await this.route(m.chain, c.quote, c.token, this.units(usd, c.qDec), c.dec);
+    return { price: usd / r.out, tokens: r.out, gasUsd: r.gasUsd };
+  }
+
+  /** Sell `tokens` for USDC. Returns USDC received per token, before gas. */
+  private async sell(m: MarketConfig, tokens: number) {
+    const c = this.cfg(m);
+    const r = await this.route(m.chain, c.token, c.quote, this.units(tokens, c.dec), c.qDec);
+    return { price: r.out / tokens, usdOut: r.out, gasUsd: r.gasUsd };
+  }
+
+  /** Mid = halfway between the $1k buy and $1k sell fill. feeBps = half that spread. */
+  async getPrice(_asset: AssetConfig, market: MarketConfig): Promise<PriceRead> {
+    const b = await this.buy(market, 1000);
+    const s = await this.sell(market, b.tokens);
+    const mid = (b.price + s.price) / 2;
+    this.mids.set(market.id, mid);
+    return {
+      mid,
+      liquidityUsd: 0, // not available from an aggregator quote; shown as "--"
+      feeBps: Math.max(0, Math.round((((b.price - s.price) / mid) * 10_000) / 2)),
+    };
+  }
+
+  /** Real executable fill for the size, gas included. */
+  async getQuote(asset: AssetConfig, market: MarketConfig, sizeUsd: number, side: Side): Promise<QuoteRead> {
+    const mid = this.mids.get(market.id) ?? (await this.getPrice(asset, market)).mid;
+    let effectivePrice: number;
+    let raw: number;
+    if (side === "buy") {
+      const q = await this.buy(market, sizeUsd);
+      raw = q.price;
+      effectivePrice = (sizeUsd + q.gasUsd) / q.tokens;
+    } else {
+      const tokens = sizeUsd / mid;
+      const q = await this.sell(market, tokens);
+      raw = q.price;
+      effectivePrice = (q.usdOut - q.gasUsd) / tokens;
+    }
+    return { sizeUsd, side, effectivePrice, feeBps: 0, impactBps: (Math.abs(raw - mid) / mid) * 10_000 };
+  }
+
+  async getHealth(chain: string): Promise<HealthProbe> {
+    const start = Date.now();
+    try {
+      await fetchJson(`https://aggregator-api.kyberswap.com/${chain}/api/v1/routes?tokenIn=0x0&tokenOut=0x0&amountIn=1`);
+      return { ok: true, latencyMs: Date.now() - start, error: null };
+    } catch (e) {
+      const msg = (e as Error).message;
+      // A 4xx for the dummy tokens still proves the API is up and answering.
+      const up = /HTTP 4\d\d/.test(msg) && !/HTTP 429/.test(msg);
+      return { ok: up, latencyMs: Date.now() - start, error: up ? null : msg };
+    }
+  }
 }
 
 /** Spot price and liquidity for any pool Dexscreener indexes. Public API, rate limited. */
