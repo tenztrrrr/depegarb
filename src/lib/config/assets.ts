@@ -1,12 +1,14 @@
-import type { AlertRule, AssetConfig, MarketConfig, ReferenceConfig, SourceId, VenueLink } from "../types";
+import type { AlertRule, AssetConfig, MarketConfig, ReferenceConfig, VenueLink } from "../types";
 
 // ---------------------------------------------------------------------------
 // ASSET CONFIG. To add an asset, add one entry to ASSETS below. No other code
 // changes are needed: the board, detail page, alerts and feed health all read
 // from this list.
 //
-// Wrapped BTC markets are LIVE: fair value from Hyperliquid, quotes from KyberSwap.
-// Solana LSTs and the two NAV examples still run on the mock adapter.
+// Every market is LIVE and priced in USD:
+//   wrapped BTC   fair value Hyperliquid BTC mid, quotes KyberSwap
+//   Solana LSTs   fair value on-chain stake-pool rate x Hyperliquid SOL mid, quotes Jupiter
+//   NAV tokens    fair value on-chain contract call, quotes KyberSwap
 // VERIFY every address against the issuer's own docs before trading.
 // ---------------------------------------------------------------------------
 
@@ -39,23 +41,6 @@ const BTC_ALERT: AlertRule = {
 };
 const LST_ALERT: AlertRule = { ...BTC_ALERT, firePct: 0.25, rearmPct: 0.1 };
 const NAV_ALERT: AlertRule = { ...BTC_ALERT, firePct: 0.5, rearmPct: 0.2 };
-
-function evmMarket(
-  symbol: string,
-  chain: string,
-  venue: string,
-  source: SourceId,
-  token: string | null,
-): MarketConfig {
-  return {
-    id: `${symbol}-${chain}`,
-    source,
-    chain,
-    venue,
-    params: { token: token ?? "TODO_TOKEN_ADDRESS", pool: "TODO_POOL_ADDRESS" },
-    links: [token ? dexs(chain, token) : dexsSearch(symbol), HL],
-  };
-}
 
 // USDC per chain, used as the quote token for live KyberSwap quotes.
 const USDC: Record<string, string> = {
@@ -100,27 +85,27 @@ function solanaLst(
   symbol: string,
   name: string,
   mint: string,
+  layout: "spl" | "marinade",
   stakePool: string,
-  source: SourceId = "jupiter",
 ): AssetConfig {
   return {
     id: symbol,
     symbol,
     name,
     kind: "solana-lst",
-    quoteUnit: "SOL",
+    quoteUnit: "USD",
     reference: {
       source: "solana-stake-pool",
       chain: "solana",
-      params: { stakePool, mint },
-      label: "Stake-pool exchange rate (NAV in SOL)",
+      params: { layout, stakePool, mint },
+      label: "Stake-pool exchange rate (NAV in SOL) x Hyperliquid SOL mid",
     },
     markets: [
       {
         id: `${symbol}-solana`,
-        source,
+        source: "jupiter",
         chain: "solana",
-        venue: source === "jupiter" ? "Jupiter route" : "Top pool",
+        venue: "Jupiter best route",
         params: { mint },
         links: [jup(mint), dexs("solana", mint)],
       },
@@ -191,68 +176,45 @@ export const ASSETS: AssetConfig[] = [
     "jitoSOL",
     "Jito staked SOL",
     "J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn",
-    "TODO_JITO_STAKE_POOL_ACCOUNT",
+    "spl",
+    "Jito4APyf642JPZPx3hGc6WWJ8zPKtRbRs4P815Awbb",
   ),
-  solanaLst(
-    "mSOL",
-    "Marinade staked SOL",
-    "mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So",
-    "TODO_MARINADE_STATE_ACCOUNT",
-  ),
-  solanaLst(
-    "INF",
-    "Sanctum Infinity",
-    "5oVNBeEEQvYi1cX3ir8Dx5n1P7pdxydbGF2X4TxVusJm",
-    "TODO_SANCTUM_INFINITY_POOL_ACCOUNT",
-    "dexscreener",
-  ),
+  solanaLst("mSOL", "Marinade staked SOL", "mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So", "marinade", ""),
   solanaLst(
     "JupSOL",
     "Jupiter staked SOL",
     "jupSoLaHXQiZZTSfEWMTRRgpnyFm8f6sZdosWBjx93v",
-    "TODO_JUPSOL_STAKE_POOL_ACCOUNT",
+    "spl",
+    "8VpRhuxa7sUUepdY3kQiTmX9rS5vx4WgaXiAnXq4KCtr",
   ),
+  // INF (Sanctum Infinity) is left out: no keyless, trustworthy NAV source was found.
+  // Sanctum's public sol-value endpoint returned a stale jitoSOL rate when checked.
 
-  // Two placeholder NAV-backed tokens. Replace with real contracts.
+  // NAV-backed token: a real ERC-4626 vault. Fair value is convertToAssets(1 share) on-chain.
+  // To add a backingPerToken() style token, copy this entry and set method plus selector.
   {
-    id: "exTBILL",
-    symbol: "exTBILL",
-    name: "Example treasury-backed token",
+    id: "sUSDS",
+    symbol: "sUSDS",
+    name: "Sky Savings USDS (ERC-4626)",
     kind: "nav-token",
     quoteUnit: "USD",
     reference: {
       source: "nav-contract",
       chain: "ethereum",
-      params: { contract: "TODO_CONTRACT", method: "backingPerToken", decimals: "18" },
-      label: "On-chain NAV via backingPerToken()",
+      params: {
+        contract: "0xa3931d71877C0E7a3148CB7Eb4463524FEc27fbD",
+        method: "convertToAssets",
+        decimals: "18",
+        assetDecimals: "18",
+      },
+      label: "On-chain convertToAssets(1 sUSDS), USDS taken as $1",
     },
-    markets: [evmMarket("exTBILL", "ethereum", "Uniswap v3", "uniswap-v3", null)],
+    markets: [btcMarket("sUSDS", "ethereum", "0xa3931d71877C0E7a3148CB7Eb4463524FEc27fbD", 18)],
     route: {
       discount:
-        "Buy the token on the DEX below NAV and redeem it with the issuer at backingPerToken(). Check redemption windows, minimums and whitelist rules, since those are usually why the discount exists.",
+        "Buy sUSDS on the DEX below NAV and redeem it in the vault for USDS at convertToAssets(), then swap USDS to USDC if needed. The gap shown includes any USDS to USDC difference, so check that leg before sizing.",
       premium:
-        "Mint with the issuer at NAV and sell on the DEX above NAV. Requires direct mint access and enough pool depth to exit at your size.",
-    },
-    alertDefaults: NAV_ALERT,
-  },
-  {
-    id: "exVAULT",
-    symbol: "exVAULT",
-    name: "Example ERC-4626 vault share",
-    kind: "nav-token",
-    quoteUnit: "USD",
-    reference: {
-      source: "nav-contract",
-      chain: "base",
-      params: { contract: "TODO_VAULT", method: "convertToAssets", decimals: "18" },
-      label: "ERC-4626 convertToAssets(1 share)",
-    },
-    markets: [evmMarket("exVAULT", "base", "Top pool", "dexscreener", null)],
-    route: {
-      discount:
-        "Buy vault shares on the DEX below NAV and call redeem() on the vault to receive the underlying at convertToAssets(). Check maxRedeem() and any withdrawal queue before sizing.",
-      premium:
-        "Deposit the underlying into the vault to mint shares at NAV, then sell the shares on the DEX above NAV. Check maxDeposit() and any deposit fee.",
+        "Deposit USDS into the vault to mint sUSDS at NAV, then sell sUSDS on the DEX above NAV. The vault has no deposit fee, so the premium is rarely more than swap costs.",
     },
     alertDefaults: NAV_ALERT,
   },

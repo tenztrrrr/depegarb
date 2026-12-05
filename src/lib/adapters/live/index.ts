@@ -12,10 +12,9 @@ import { NotSupportedError, NotWiredError, type FeedAdapter } from "../types";
 
 // ---------------------------------------------------------------------------
 // REAL ADAPTERS. Each one implements the same FeedAdapter interface as the mock.
-// Hyperliquid and KyberSwap are implemented and live by default (public, no key).
-// The rest are stubs: fill in the TODOs, then add the source to LIVE_SOURCES, e.g.
-//   LIVE_SOURCES=hyperliquid,kyberswap,jupiter
-// Sources not listed keep using the mock, so you can wire one feed at a time.
+// Live by default, all on public endpoints with no key: Hyperliquid, KyberSwap, Jupiter,
+// Solana stake pools and NAV contracts. Dexscreener and Uniswap v3 are unused stubs.
+// Sources not listed in LIVE_SOURCES fall back to the mock adapter.
 // Secrets and RPC URLs come from env vars only.
 // ---------------------------------------------------------------------------
 
@@ -59,36 +58,52 @@ function limiter(max: number) {
   };
 }
 
+let hlCache: { t: number; p: Promise<Record<string, string>> } | null = null;
+
+/** All Hyperliquid perp mids, shared by every adapter and cached for 5 seconds. */
+function hlMids(fresh = false): Promise<Record<string, string>> {
+  if (fresh || !hlCache || Date.now() - hlCache.t > 5000) {
+    const p = fetchJson<Record<string, string>>("https://api.hyperliquid.xyz/info", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ type: "allMids" }),
+    });
+    hlCache = { t: Date.now(), p };
+    p.catch(() => (hlCache = null));
+  }
+  return hlCache.p;
+}
+
+/** USD price of a coin from the Hyperliquid perp mid. */
+async function hlMid(coin: string): Promise<number> {
+  const v = Number((await hlMids())[coin]);
+  if (!Number.isFinite(v) || v <= 0) throw new Error(`Hyperliquid returned no mid for ${coin}`);
+  return v;
+}
+
+/** Small time-based cache for slow-moving values such as NAV. */
+function cached<T>(store: Map<string, { t: number; p: Promise<T> }>, key: string, ttlMs: number, load: () => Promise<T>) {
+  const hit = store.get(key);
+  if (hit && Date.now() - hit.t < ttlMs) return hit.p;
+  const p = load();
+  store.set(key, { t: Date.now(), p });
+  p.catch(() => store.delete(key));
+  return p;
+}
+
 /** Reference for wrapped BTC: Hyperliquid BTC perp mid. Public API, no key. LIVE. */
 export class HyperliquidAdapter extends LiveAdapter {
   readonly source = "hyperliquid" as const;
-  private cached: { t: number; p: Promise<Record<string, string>> } | null = null;
-
-  private mids(): Promise<Record<string, string>> {
-    if (!this.cached || Date.now() - this.cached.t > 5000) {
-      const p = fetchJson<Record<string, string>>("https://api.hyperliquid.xyz/info", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ type: "allMids" }),
-      });
-      this.cached = { t: Date.now(), p };
-      p.catch(() => (this.cached = null));
-    }
-    return this.cached.p;
-  }
 
   async getReference(asset: AssetConfig): Promise<ReferenceRead> {
     const coin = asset.reference.params.coin ?? "BTC";
-    const value = Number((await this.mids())[coin]);
-    if (!Number.isFinite(value) || value <= 0) throw new Error(`Hyperliquid returned no mid for ${coin}`);
-    return { value, usdPerUnit: 1, source: `Hyperliquid ${coin} perp mid` };
+    return { value: await hlMid(coin), usdPerUnit: 1, source: `Hyperliquid ${coin} perp mid` };
   }
 
   async getHealth(_chain: string): Promise<HealthProbe> {
     const start = Date.now();
     try {
-      this.cached = null;
-      await this.mids();
+      await hlMids(true);
       return { ok: true, latencyMs: Date.now() - start, error: null };
     } catch (e) {
       return { ok: false, latencyMs: Date.now() - start, error: (e as Error).message };
@@ -251,48 +266,247 @@ export class UniswapV3Adapter extends LiveAdapter {
   }
 }
 
-/** Route-level price and quotes for Solana tokens. */
+const SOL_MINT = "So11111111111111111111111111111111111111112";
+const JUP_CORE = [1_000, 10_000, 100_000, 1_000_000];
+
+/**
+ * Executable quotes for Solana LSTs from the Jupiter quote API. LIVE.
+ * Quotes are taken against SOL (the cleanest measure of the peg) and converted to USD
+ * with the Hyperliquid SOL mid, the same SOL price the fair value uses.
+ * To stay inside the free rate limit only four sizes are quoted; the rest are interpolated.
+ */
 export class JupiterAdapter extends LiveAdapter {
   readonly source = "jupiter" as const;
+  private limit = limiter(2);
+  private routes = new Map<string, { t: number; p: Promise<number> }>();
+  private mids = new Map<string, number>();
 
-  async getPrice(_asset: AssetConfig, _market: MarketConfig): Promise<PriceRead> {
-    // TODO: Jupiter quote API with a small amount (for example 1 SOL) from SOL to
-    //   market.params.mint gives the spot price in SOL. Liquidity is not returned, so
-    //   read TVL of the main pool (Dexscreener) or put an estimate in params.
-    //   Send JUPITER_API_KEY if your plan needs one.
-    throw new NotWiredError(this.source, "getPrice");
+  /** Raw output amount (base units) for a swap. */
+  private quote(inputMint: string, outputMint: string, amount: bigint): Promise<number> {
+    const key = process.env.JUPITER_API_KEY;
+    const base = key ? "https://api.jup.ag" : "https://lite-api.jup.ag";
+    const url = `${base}/swap/v1/quote?inputMint=${inputMint}&outputMint=${outputMint}&amount=${amount}&slippageBps=50`;
+    return cached(this.routes, url, 20_000, () =>
+      this.limit(async () => {
+        const j = await fetchJson<{ outAmount?: string; error?: string }>(url, {
+          headers: key ? { "x-api-key": key } : {},
+        });
+        const out = Number(j.outAmount);
+        if (!(out > 0)) throw new Error(`Jupiter: ${j.error ?? "no route"}`);
+        return out;
+      }),
+    );
   }
-  async getQuote(_asset: AssetConfig, _market: MarketConfig, _sizeUsd: number, _side: Side): Promise<QuoteRead> {
-    // TODO: Jupiter quote API with amount = sizeUsd converted to SOL lamports (buy)
-    //   or to LST units (sell). effectivePrice = SOL paid / LST received.
-    //   Fees and price impact are already inside outAmount.
-    throw new NotWiredError(this.source, "getQuote");
+
+  private mint(m: MarketConfig): string {
+    if (!m.params.mint) throw new Error(`Market ${m.id} is missing a mint`);
+    return m.params.mint;
+  }
+
+  /** USD paid per LST when spending `usd`. */
+  private async buy(m: MarketConfig, usd: number) {
+    const solUsd = await hlMid("SOL");
+    const out = (await this.quote(SOL_MINT, this.mint(m), BigInt(Math.round((usd / solUsd) * 1e9)))) / 1e9;
+    return { price: usd / out, tokens: out };
+  }
+
+  /** USD received per LST when selling `tokens`. */
+  private async sell(m: MarketConfig, tokens: number) {
+    const solUsd = await hlMid("SOL");
+    const sol = (await this.quote(this.mint(m), SOL_MINT, BigInt(Math.round(tokens * 1e9)))) / 1e9;
+    return (sol * solUsd) / tokens;
+  }
+
+  async getPrice(_asset: AssetConfig, market: MarketConfig): Promise<PriceRead> {
+    const b = await this.buy(market, 1000);
+    const s = await this.sell(market, b.tokens);
+    const mid = (b.price + s) / 2;
+    this.mids.set(market.id, mid);
+    return { mid, liquidityUsd: 0, feeBps: Math.max(0, Math.round((((b.price - s) / mid) * 10_000) / 2)) };
+  }
+
+  private async fill(m: MarketConfig, sizeUsd: number, side: Side, mid: number): Promise<number> {
+    return side === "buy" ? (await this.buy(m, sizeUsd)).price : this.sell(m, sizeUsd / mid);
+  }
+
+  async getQuote(asset: AssetConfig, market: MarketConfig, sizeUsd: number, side: Side): Promise<QuoteRead> {
+    const mid = this.mids.get(market.id) ?? (await this.getPrice(asset, market)).mid;
+    let effectivePrice: number;
+    if (JUP_CORE.includes(sizeUsd)) {
+      effectivePrice = await this.fill(market, sizeUsd, side, mid);
+    } else {
+      // Interpolate between the two neighbouring quoted sizes.
+      const hiIdx = Math.max(1, JUP_CORE.findIndex((c) => c > sizeUsd) === -1 ? JUP_CORE.length - 1 : JUP_CORE.findIndex((c) => c > sizeUsd));
+      const lo = JUP_CORE[hiIdx - 1];
+      const hi = JUP_CORE[hiIdx];
+      const [pLo, pHi] = await Promise.all([this.fill(market, lo, side, mid), this.fill(market, hi, side, mid)]);
+      effectivePrice = pLo + ((sizeUsd - lo) / (hi - lo)) * (pHi - pLo);
+    }
+    return { sizeUsd, side, effectivePrice, feeBps: 0, impactBps: (Math.abs(effectivePrice - mid) / mid) * 10_000 };
+  }
+
+  async getHealth(_chain: string): Promise<HealthProbe> {
+    const start = Date.now();
+    try {
+      await this.quote(SOL_MINT, "J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn", BigInt(1e9 + (Date.now() % 1000)));
+      return { ok: true, latencyMs: Date.now() - start, error: null };
+    } catch (e) {
+      return { ok: false, latencyMs: Date.now() - start, error: (e as Error).message };
+    }
   }
 }
 
-/** Fair value for Solana LSTs: the stake-pool exchange rate. */
+const B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+export function base58(bytes: Uint8Array): string {
+  let n = 0n;
+  for (const b of bytes) n = n * 256n + BigInt(b);
+  let s = "";
+  while (n > 0n) {
+    s = B58[Number(n % 58n)] + s;
+    n /= 58n;
+  }
+  for (const b of bytes) {
+    if (b !== 0) break;
+    s = "1" + s;
+  }
+  return s;
+}
+
+/**
+ * Fair value for Solana LSTs: the stake pool's own exchange rate (NAV in SOL), times the
+ * Hyperliquid SOL mid to express it in USD. LIVE.
+ *   layout "spl":      reads the stake pool account on-chain. NAV = total_lamports / pool_token_supply.
+ *   layout "marinade": Marinade's published mSOL price in SOL.
+ */
 export class SolanaStakePoolAdapter extends LiveAdapter {
   readonly source = "solana-stake-pool" as const;
+  private navs = new Map<string, { t: number; p: Promise<number> }>();
 
-  async getReference(_asset: AssetConfig): Promise<ReferenceRead> {
-    // TODO: getAccountInfo(asset.reference.params.stakePool) on SOLANA_RPC_URL.
-    //   SPL stake pool layout: NAV = totalLamports / poolTokenSupply.
-    //   Marinade and Sanctum Infinity use their own state layouts, so branch on a
-    //   params.layout field ("spl" | "marinade" | "sanctum-infinity").
-    //   usdPerUnit = SOL price (reuse the Hyperliquid allMids SOL mid).
-    throw new NotWiredError(this.source, "getReference");
+  private rpc(): string {
+    return process.env.SOLANA_RPC_URL || "https://api.mainnet-beta.solana.com";
+  }
+
+  private async splNav(pool: string, mint: string): Promise<number> {
+    const j = await fetchJson<{ result?: { value?: { data?: [string, string] } }; error?: { message: string } }>(
+      this.rpc(),
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getAccountInfo", params: [pool, { encoding: "base64" }] }),
+      },
+    );
+    const b64 = j.result?.value?.data?.[0];
+    if (!b64) throw new Error(`Solana RPC: ${j.error?.message ?? "stake pool account not found"}`);
+    const buf = Buffer.from(b64, "base64");
+    if (buf.length < 274) throw new Error("Stake pool account is too short");
+    // SPL StakePool layout: pool_mint at byte 162, total_lamports at 258, pool_token_supply at 266.
+    // Checking the mint proves both the pool address and the layout are right before trusting the numbers.
+    const poolMint = base58(buf.subarray(162, 194));
+    if (poolMint !== mint) throw new Error(`Stake pool mint mismatch: account says ${poolMint}`);
+    const total = Number(buf.readBigUInt64LE(258));
+    const supply = Number(buf.readBigUInt64LE(266));
+    if (!(supply > 0)) throw new Error("Stake pool reports zero supply");
+    return total / supply;
+  }
+
+  private async marinadeNav(): Promise<number> {
+    const res = await fetch("https://api.marinade.finance/msol/price_sol", {
+      cache: "no-store",
+      signal: AbortSignal.timeout(7000),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status} from api.marinade.finance`);
+    const v = Number(await res.text());
+    if (!(v > 1)) throw new Error("Marinade returned an invalid mSOL price");
+    return v;
+  }
+
+  async getReference(asset: AssetConfig): Promise<ReferenceRead> {
+    const { layout = "spl", stakePool, mint } = asset.reference.params;
+    // NAV only moves once per epoch (about two days), so five minutes of caching is safe.
+    const nav = await cached(this.navs, asset.id, 5 * 60_000, () =>
+      layout === "marinade" ? this.marinadeNav() : this.splNav(stakePool, mint),
+    );
+    const solUsd = await hlMid("SOL");
+    return {
+      value: nav * solUsd,
+      usdPerUnit: 1,
+      source: `Stake-pool rate ${nav.toFixed(6)} SOL x Hyperliquid SOL $${solUsd.toFixed(2)}`,
+    };
+  }
+
+  async getHealth(_chain: string): Promise<HealthProbe> {
+    const start = Date.now();
+    try {
+      await fetchJson(this.rpc(), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getHealth" }),
+      });
+      return { ok: true, latencyMs: Date.now() - start, error: null };
+    } catch (e) {
+      return { ok: false, latencyMs: Date.now() - start, error: (e as Error).message };
+    }
   }
 }
 
-/** Fair value for NAV-backed tokens: one read-only contract call. */
+const PUBLIC_EVM_RPC: Record<string, string> = {
+  ethereum: "https://ethereum-rpc.publicnode.com",
+  base: "https://base-rpc.publicnode.com",
+  arbitrum: "https://arbitrum-one-rpc.publicnode.com",
+};
+
+/**
+ * Fair value for NAV-backed tokens: one read-only contract call. LIVE.
+ * params: contract, method, decimals (share decimals), assetDecimals (underlying decimals).
+ *   method "convertToAssets": ERC-4626, value of one whole share in the underlying.
+ *   any other method: set params.selector to its 4-byte selector (no arguments), e.g. backingPerToken().
+ * The underlying is treated as 1 USD.
+ */
 export class NavContractAdapter extends LiveAdapter {
   readonly source = "nav-contract" as const;
+  private navs = new Map<string, { t: number; p: Promise<number> }>();
 
-  async getReference(_asset: AssetConfig): Promise<ReferenceRead> {
-    // TODO: eth_call on asset.reference.params.contract.
-    //   method "backingPerToken": call it with no arguments.
-    //   method "convertToAssets": call convertToAssets(10^decimals) for one share.
-    //   Scale by the underlying's decimals. If the underlying is not USD, convert.
-    throw new NotWiredError(this.source, "getReference");
+  private rpc(chain: string): string {
+    const url = process.env[`${chain === "ethereum" ? "ETH" : chain.toUpperCase()}_RPC_URL`] || PUBLIC_EVM_RPC[chain];
+    if (!url) throw new Error(`No RPC URL for ${chain}`);
+    return url;
+  }
+
+  private async call(chain: string, to: string, data: string): Promise<bigint> {
+    const j = await fetchJson<{ result?: string; error?: { message: string } }>(this.rpc(chain), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_call", params: [{ to, data }, "latest"] }),
+    });
+    if (!j.result || j.result === "0x") throw new Error(`eth_call failed: ${j.error?.message ?? "empty result"}`);
+    return BigInt(j.result);
+  }
+
+  async getReference(asset: AssetConfig): Promise<ReferenceRead> {
+    const { contract, method, selector, decimals = "18", assetDecimals = "18" } = asset.reference.params;
+    const data =
+      method === "convertToAssets"
+        ? "0x07a2d13a" + (10n ** BigInt(decimals)).toString(16).padStart(64, "0")
+        : selector;
+    if (!contract || !data) throw new Error(`${asset.id}: set contract and method (or selector) in config`);
+    const value = await cached(this.navs, asset.id, 60_000, async () => {
+      const raw = await this.call(asset.reference.chain, contract, data);
+      return Number(raw) / 10 ** Number(assetDecimals);
+    });
+    return { value, usdPerUnit: 1, source: asset.reference.label };
+  }
+
+  async getHealth(chain: string): Promise<HealthProbe> {
+    const start = Date.now();
+    try {
+      await fetchJson(this.rpc(chain), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_blockNumber", params: [] }),
+      });
+      return { ok: true, latencyMs: Date.now() - start, error: null };
+    } catch (e) {
+      return { ok: false, latencyMs: Date.now() - start, error: (e as Error).message };
+    }
   }
 }

@@ -25,10 +25,10 @@ const cache = new Map<string, FeedAdapter>();
 
 /**
  * Sources listed in LIVE_SOURCES use the real adapter. Everything else is mock.
- * Default: the two keyless public sources are live. Set LIVE_SOURCES=none for all mock.
+ * Default: every implemented source is live (all public, no key needed). Set LIVE_SOURCES=none for all mock.
  */
 export function isLive(source: SourceId): boolean {
-  return (process.env.LIVE_SOURCES ?? "hyperliquid,kyberswap")
+  return (process.env.LIVE_SOURCES ?? "hyperliquid,kyberswap,jupiter,solana-stake-pool,nav-contract")
     .split(",")
     .map((s) => s.trim())
     .includes(source);

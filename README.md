@@ -3,10 +3,15 @@
 Read-only dashboard for spotting depegs between pegged or wrapped assets and their fair value.
 It never touches a wallet or a key. It shows the opportunity and links out to the venue.
 
-**Wrapped BTC markets are live**: fair value from the Hyperliquid BTC perp mid, executable quotes from the
-KyberSwap aggregator (best route on each chain, against USDC, gas included). Both are public APIs with no key.
-**Solana LSTs and the two NAV examples still run on the mock adapter** and are tagged MOCK on every row.
-Set `LIVE_SOURCES=none` to run everything on mock data.
+**Every market is live and priced in USD.** All sources are public endpoints that need no key.
+
+| Asset type | Fair value (oracle) | Market price and fills |
+| --- | --- | --- |
+| Wrapped BTC | Hyperliquid BTC perp mid | KyberSwap aggregator quotes vs USDC, gas included |
+| Solana LSTs | Stake-pool exchange rate read on-chain (Marinade's published rate for mSOL) x Hyperliquid SOL mid | Jupiter quotes vs SOL, converted at the same SOL price |
+| NAV tokens | Contract call on-chain (`convertToAssets` for ERC-4626) | KyberSwap aggregator quotes vs USDC |
+
+Set `LIVE_SOURCES=none` to run everything on the mock adapter instead.
 
 ## Run it
 
@@ -118,34 +123,26 @@ is consistent with its live numbers. Set `MOCK_FAILURES=on` to make it simulate 
 
 Notes on the live numbers:
 
-- Spot mid is the midpoint of a $1k buy and a $1k sell quote. "Fill @size" is a real quote for that size with gas.
+- Spot mid is the midpoint of a $1k buy and a $1k sell quote. "Fill @size" is a real quote for that size.
 - On Ethereum, gas can make a $1k trade unprofitable while $10k works. Max size reports the last profitable size.
-- USDC is treated as 1 USD.
-- Liquidity is not available from an aggregator quote, so that column shows "--" for live rows.
+- USDC and USDS are treated as 1 USD. The sUSDS gap therefore includes any USDS to USDC difference.
+- LST quotes are taken against SOL and both sides use the same SOL price, so the gap is the pure peg gap.
+  Jupiter is quoted at $1k, $10k, $100k and $1M and other sizes are interpolated, to stay inside its free limit.
+- The stake-pool reader checks that the account's mint matches the LST before trusting its numbers.
+- INF is not listed: no keyless, trustworthy NAV source was found for it.
+- Liquidity is not available from an aggregator quote, so that column shows "--".
 - Live history starts when the server starts and is held in memory, so charts and sparklines fill in over time
   and reset on each redeploy.
 - A market whose price is more than 25% from fair value is rejected as a likely wrong address or decimals.
+- Public RPC endpoints can rate limit cloud servers. If a feed shows an RPC error, set `SOLANA_RPC_URL` or
+  `ETH_RPC_URL` to your own endpoint.
 
-## 4. Wiring up real data
-
-The remaining adapters are stubs in `src/lib/adapters/live/index.ts`, each with a TODO describing the call.
-Turn them on one at a time, for example `LIVE_SOURCES=hyperliquid,kyberswap,jupiter`. Anything not listed stays mock.
-
-| Source | What to implement | Needs |
-| --- | --- | --- |
-| `hyperliquid` | done | nothing (public) |
-| `kyberswap` | done | nothing (public). Set `KYBER_CLIENT_ID` to your own app name if you like |
-| `dexscreener` | `getPrice` from the pairs endpoint; `getQuote` from an estimate or an aggregator | pool addresses in config |
-| `uniswap-v3` | `getPrice` from `slot0()`; `getQuote` from QuoterV2, batched with Multicall3 | `ETH_RPC_URL`, `BASE_RPC_URL`, `ARBITRUM_RPC_URL`, `ARC_RPC_URL`, pool addresses |
-| `jupiter` | `getPrice` and `getQuote` from the quote API | `JUPITER_API_KEY` if your plan needs it |
-| `solana-stake-pool` | `getReference` = pool lamports / pool token supply | `SOLANA_RPC_URL`, stake pool accounts |
-| `nav-contract` | `getReference` from `backingPerToken()` or `convertToAssets()` | RPC URL, contract addresses |
+## 4. What is still to do
 
 Also needed before trusting it with money:
 
-1. **Addresses.** Fill every `TODO_` in `config/assets.ts` (cirBTC token and pools, Arc venue, tBTC on Arbitrum,
-   stake pool accounts, the two example NAV tokens). Verify the token addresses and mints already in the file
-   against the issuer's docs. They were written from memory.
+1. **Addresses.** cirBTC, cbBTC, sUSDS and the JupSOL pool were checked against issuer or explorer pages.
+   WBTC, tBTC, LBTC, the LST mints and the Jito pool were written from memory. Verify them before trading.
 2. **Durable history.** Live history is an in-memory buffer (`recordHistory` in `lib/server/snapshot.ts`).
    Swap it for SQLite or Postgres so charts and the events table survive a restart.
 3. **Background alerting.** The alert engine (`lib/engine/alerts.ts`) is a pure function that currently runs in
